@@ -1,0 +1,126 @@
+apiVersion: clickhouse.altinity.com/v1
+kind: ClickHouseInstallation
+metadata:
+  name: clickhouse-demo
+spec:
+  defaults:
+    templates:
+      dataVolumeClaimTemplate: data-volume
+      podTemplate: clickhouse-pod
+      serviceTemplate: clickhouse-service
+
+  configuration:
+    settings:
+      prometheus/endpoint: /metrics
+      prometheus/port: "9363"
+      prometheus/metrics: "true"
+      prometheus/events: "true"
+      prometheus/asynchronous_metrics: "true"
+
+    profiles:
+      admin_profile/max_memory_usage: "3000000000"
+      admin_profile/max_execution_time: "60"
+
+    users:
+      admin/password:
+        valueFrom:
+          secretKeyRef:
+            name: clickhouse-credentials
+            key: admin-password
+      admin/profile: admin_profile
+      admin/access_management: "1"
+      admin/networks/ip:
+        - 0.0.0.0/0
+        - ::/0
+
+    clusters:
+      - name: demo-cluster
+        secret:
+          auto: "true"
+        layout:
+          shardsCount: 1
+          replicasCount: 1
+
+    files:
+      users.d/remove-default-user.xml: |
+        <clickhouse>
+          <users>
+            <default remove="1"/>
+          </users>
+        </clickhouse>
+      config.d/logger.xml: |
+        <clickhouse>
+          <logger>
+            <level>information</level>
+          </logger>
+        </clickhouse>
+      config.d/system-log-ttl.xml: |
+        <clickhouse>
+          <query_log replace="1">
+            <database>system</database>
+            <table>query_log</table>
+            <engine>
+              ENGINE = MergeTree
+              PARTITION BY event_date
+              ORDER BY event_time
+              TTL event_date + INTERVAL 7 DAY
+              SETTINGS ttl_only_drop_parts = 1
+            </engine>
+          </query_log>
+        </clickhouse>
+
+  templates:
+    serviceTemplates:
+      - name: clickhouse-service
+        generateName: clickhouse-{chi}
+        spec:
+          type: ClusterIP
+          ports:
+            - name: http
+              port: 8123
+              targetPort: 8123
+            - name: native
+              port: 9000
+              targetPort: 9000
+            - name: prometheus
+              port: 9363
+              targetPort: 9363
+
+    podTemplates:
+      - name: clickhouse-pod
+        metadata:
+          labels:
+            app: clickhouse-demo
+        spec:
+          securityContext:
+            fsGroup: 101
+            fsGroupChangePolicy: OnRootMismatch
+          containers:
+            - name: clickhouse
+              image: clickhouse/clickhouse-server:25.8
+              imagePullPolicy: IfNotPresent
+              ports:
+                - name: prometheus
+                  containerPort: 9363
+                  protocol: TCP
+              resources:
+                requests:
+                  cpu: 500m
+                  memory: 1Gi
+                limits:
+                  cpu: "2"
+                  memory: 4Gi
+              volumeMounts:
+                - name: data-volume
+                  mountPath: /var/lib/clickhouse
+
+    volumeClaimTemplates:
+      - name: data-volume
+        reclaimPolicy: Retain
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          storageClassName: gp3
+          resources:
+            requests:
+              storage: 20Gi
